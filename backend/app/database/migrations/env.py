@@ -1,7 +1,10 @@
 """Alembic environment configuration for async SQLite."""
 
 import asyncio
+import os
+import sys
 from logging.config import fileConfig
+from pathlib import Path
 
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
@@ -9,15 +12,42 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from alembic import context
 
-# Import settings and models so Alembic can discover the schema
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+# ---------------------------------------------------------------------------
+# Path setup — make the backend package importable regardless of cwd
+# ---------------------------------------------------------------------------
+_backend_dir = Path(__file__).resolve().parents[3]  # backend/
+sys.path.insert(0, str(_backend_dir))
 
-from app.core.config import get_settings
-from app.database.engine import Base
-# Import all models so they register with Base.metadata
-import app.database.models  # noqa: F401
+# ---------------------------------------------------------------------------
+# Locate and load the .env file explicitly before importing app code.
+# This ensures DATABASE_URL is in os.environ even when alembic is run from
+# inside the backend/ subdirectory.
+# ---------------------------------------------------------------------------
+def _load_env_file() -> None:
+    """Walk up from the backend dir to find and load the .env file."""
+    current = _backend_dir
+    for _ in range(4):
+        candidate = current / ".env"
+        if candidate.exists():
+            with open(candidate) as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        key, _, value = line.partition("=")
+                        # Only set if not already in environment
+                        if key.strip() not in os.environ:
+                            os.environ[key.strip()] = value.strip()
+            return
+        current = current.parent
+
+_load_env_file()
+
+# ---------------------------------------------------------------------------
+# Now import app code (settings will find the .env values in os.environ)
+# ---------------------------------------------------------------------------
+from app.core.config import get_settings  # noqa: E402
+from app.database.engine import Base      # noqa: E402
+import app.database.models                # noqa: F401, E402
 
 config = context.config
 settings = get_settings()

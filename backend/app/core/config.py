@@ -7,10 +7,28 @@ The Ollama base URL is validated to prevent accidental external service calls.
 
 import re
 from functools import lru_cache
+from pathlib import Path
 from typing import List
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Resolve the .env file location regardless of where the process is run from.
+# The .env file lives at the project root (one level above backend/).
+# We search upward from this file until we find a .env or reach the filesystem root.
+def _find_env_file() -> str:
+    """Walk up from this file's location to find the .env file."""
+    current = Path(__file__).resolve().parent
+    for _ in range(6):  # max 6 levels up
+        candidate = current / ".env"
+        if candidate.exists():
+            return str(candidate)
+        current = current.parent
+    # Fallback: .env in cwd (original behaviour)
+    return ".env"
+
+
+_ENV_FILE = _find_env_file()
 
 
 # Private IP ranges and localhost patterns that are acceptable Ollama endpoints.
@@ -170,7 +188,7 @@ class Settings(BaseSettings):
     """
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
     )
