@@ -1,0 +1,76 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kube-assistant
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kube-assistant
+  namespace: kube-assistant
+
+---
+# Read access to all namespaces (for dashboard and inspection)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kube-assistant-reader
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, pods, services, configmaps, events, endpoints]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kube-assistant-reader-binding
+subjects:
+  - kind: ServiceAccount
+    name: kube-assistant
+    namespace: kube-assistant
+roleRef:
+  kind: ClusterRole
+  name: kube-assistant-reader
+  apiGroup: rbac.authorization.k8s.io
+
+---
+# Write access scoped to the dev namespace only
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kube-assistant-writer
+  namespace: dev
+rules:
+  - apiGroups: [""]
+    resources: [services, configmaps, namespaces]
+    verbs: [create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [create, update, patch, delete]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kube-assistant-writer-binding
+  namespace: dev
+subjects:
+  - kind: ServiceAccount
+    name: kube-assistant
+    namespace: kube-assistant
+roleRef:
+  kind: Role
+  name: kube-assistant-writer
+  apiGroup: rbac.authorization.k8s.io

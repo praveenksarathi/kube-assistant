@@ -165,12 +165,14 @@ def create_app() -> FastAPI:
     from app.api.routes.models import router as models_router
     from app.api.routes.chat import router as chat_router
     from app.api.routes.rag import router as rag_router
+    from app.api.routes.kubernetes import router as kubernetes_router
 
     app.include_router(health_router, prefix="/api")
     app.include_router(system_router, prefix="/api/v1")
     app.include_router(models_router, prefix="/api/v1")
     app.include_router(chat_router, prefix="/api/v1")
     app.include_router(rag_router, prefix="/api/v1")
+    app.include_router(kubernetes_router, prefix="/api/v1")
 
     return app
 
