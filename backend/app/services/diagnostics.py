@@ -53,12 +53,36 @@ async def _check_database() -> DiagnosticCheck:
 async def _check_qdrant() -> DiagnosticCheck:
     """Check Qdrant health endpoint."""
     settings = get_settings()
-    url = f"{settings.qdrant_url}/health"
+    # Qdrant v1.x uses /healthz; older versions used /health
+    # Try both to be version-agnostic
+    base = settings.qdrant_url
+    for path in ["/healthz", "/health", "/"]:
+        url = f"{base}{path}"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                response = await client.get(url)
+                if response.status_code in (200, 204):
+                    return DiagnosticCheck(
+                        name="qdrant",
+                        status="PASS",
+                        message="Qdrant is healthy",
+                        detail=f"Responding at {url}",
+                    )
+        except Exception:
+            continue
+
+    # None of the paths worked — try collections endpoint as final fallback
+    url = f"{base}/collections"
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
             response = await client.get(url)
             if response.status_code == 200:
-                return DiagnosticCheck(name="qdrant", status="PASS", message="Qdrant is healthy")
+                return DiagnosticCheck(
+                    name="qdrant",
+                    status="PASS",
+                    message="Qdrant is healthy",
+                    detail=f"Collections endpoint reachable at {base}",
+                )
             return DiagnosticCheck(
                 name="qdrant",
                 status="FAIL",
