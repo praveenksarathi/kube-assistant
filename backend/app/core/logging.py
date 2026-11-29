@@ -27,47 +27,45 @@ def configure_logging(log_level: str = "INFO", log_format: str = "console") -> N
     """
     level = getattr(logging, log_level.upper(), logging.INFO)
 
-    # Shared processors applied to every log record
+    # Processors that run before the final renderer
     shared_processors: list[Any] = [
         structlog.contextvars.merge_contextvars,
-        structlog.stdlib.add_logger_name,
         structlog.stdlib.add_log_level,
         structlog.processors.TimeStamper(fmt="iso"),
         structlog.processors.StackInfoRenderer(),
     ]
 
     if log_format == "json":
-        # Production: machine-readable JSON
-        processors = shared_processors + [
-            structlog.processors.dict_tracebacks,
-            structlog.processors.JSONRenderer(),
-        ]
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setFormatter(logging.Formatter("%(message)s"))
+        # Production: machine-readable JSON output
+        structlog.configure(
+            processors=shared_processors + [
+                structlog.processors.format_exc_info,
+                structlog.processors.JSONRenderer(),
+            ],
+            wrapper_class=structlog.make_filtering_bound_logger(level),
+            context_class=dict,
+            logger_factory=structlog.stdlib.LoggerFactory(),
+            cache_logger_on_first_use=True,
+        )
     else:
         # Development: coloured console output
-        processors = shared_processors + [
-            structlog.dev.ConsoleRenderer(colors=True),
-        ]
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setFormatter(logging.Formatter("%(message)s"))
+        structlog.configure(
+            processors=shared_processors + [
+                structlog.dev.ConsoleRenderer(colors=True),
+            ],
+            wrapper_class=structlog.make_filtering_bound_logger(level),
+            context_class=dict,
+            logger_factory=structlog.stdlib.LoggerFactory(),
+            cache_logger_on_first_use=True,
+        )
 
-    structlog.configure(
-        processors=processors,
-        wrapper_class=structlog.make_filtering_bound_logger(level),
-        context_class=dict,
-        logger_factory=structlog.PrintLoggerFactory(),
-        cache_logger_on_first_use=True,
+    # Configure the stdlib root logger so uvicorn and other libraries
+    # that use logging.getLogger() also respect the level.
+    logging.basicConfig(
+        format="%(message)s",
+        level=level,
+        force=True,
     )
-
-    # Bridge standard library logging into structlog.
-    # Use force=True to reconfigure if already set up (e.g. by uvicorn).
-    # Pass handlers separately — do not mix with stream/filename.
-    root_logger = logging.getLogger()
-    root_logger.setLevel(level)
-    # Remove any existing handlers uvicorn may have added
-    root_logger.handlers.clear()
-    root_logger.addHandler(handler)
 
     # Silence noisy libraries
     for noisy in ("uvicorn.access", "httpx", "httpcore", "kubernetes"):
