@@ -96,10 +96,11 @@ async def _stream_chat(
         })
         return
     except Exception as e:
-        logger.error("chat_stream_error", error=str(e))
+        import traceback
+        logger.error("chat_stream_error", error=str(e), error_type=type(e).__name__, traceback=traceback.format_exc())
         yield _sse_event("error", {
             "error_code": "STREAM_ERROR",
-            "message": "An error occurred while generating the response.",
+            "message": f"{type(e).__name__}: {str(e)}" or "An error occurred while generating the response.",
         })
         return
 
@@ -124,25 +125,35 @@ async def chat(request: ChatRequest, db: DbSession) -> StreamingResponse:
     - `error`   — error details
     - `done`    — stream complete with conversation_id
     """
-    # Get or create conversation
+    # Get or create conversation outside the stream so we can return the ID in headers
     conversation = await get_or_create_conversation(
         db, request.conversation_id, request.message
     )
     await db.commit()
 
+    conversation_id = conversation.id
+
     logger.info(
         "chat_request",
-        conversation_id=conversation.id,
+        conversation_id=conversation_id,
         message_length=len(request.message),
     )
 
+    async def stream_with_own_session():
+        """Run the stream with its own DB session, independent of the request session."""
+        from app.database.engine import get_session_factory
+        factory = get_session_factory()
+        async with factory() as session:
+            async for chunk in _stream_chat(request.message, conversation_id, session):
+                yield chunk
+
     return StreamingResponse(
-        _stream_chat(request.message, conversation.id, db),
+        stream_with_own_session(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
-            "X-Conversation-ID": conversation.id,
+            "X-Conversation-ID": conversation_id,
         },
     )
 
