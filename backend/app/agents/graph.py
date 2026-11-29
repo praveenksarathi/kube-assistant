@@ -73,9 +73,18 @@ def route_after_app_analyser(state: WorkflowState) -> str:
 def route_after_rag(state: WorkflowState) -> str:
     intent = state.get("intent", "general_question")
     if intent in {"deployment_execution", "deployment_planning", "manifest_generation"}:
-        app_ctx = state.get("application_context")
-        if app_ctx and not state.get("clarifications_needed"):
-            return "manifest_generator"
+        # Go to manifest_generator if we have enough info:
+        # either an app_context with workspace, OR entities with image/app_name
+        if not state.get("clarifications_needed"):
+            entities = state.get("intent_entities", {})
+            app_ctx = state.get("application_context") or {}
+            has_enough = (
+                entities.get("image") or
+                entities.get("app_name") or
+                app_ctx.get("app_type")
+            )
+            if has_enough:
+                return "manifest_generator"
     return "response_generator"
 
 
@@ -90,10 +99,11 @@ def route_after_manifest_validator(state: WorkflowState) -> str:
     retry_count = state.get("validation_retry_count", 0)
     max_retry = 2
 
-    if not validation.get("passed") and retry_count < max_retry:
+    # Only retry if validation failed AND we haven't hit the limit
+    if not validation.get("passed") and retry_count <= max_retry:
         return "manifest_generator"
 
-    # Validation passed (or max retries reached)
+    # Passed, or max retries exhausted
     intent = state.get("intent", "")
     if intent == "deployment_execution" and validation.get("passed"):
         return "approval_manager"
