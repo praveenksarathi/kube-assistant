@@ -26,64 +26,85 @@ from app.llm.prompts import format_retrieved_documents
 logger = get_logger(__name__)
 
 _MANIFEST_SYSTEM_PROMPT = """You are a Kubernetes manifest generator.
-Generate production-ready Kubernetes YAML manifests based on the application details provided.
+Your ENTIRE response must be valid YAML only.
 
-REQUIREMENTS:
-- Generate valid YAML only. No explanations, no markdown code fences, just YAML.
+CRITICAL RULES:
+- Output ONLY YAML. No sentences, no explanations, no comments before or after.
+- Start your response directly with "apiVersion:" or "---"
 - Separate multiple resources with ---
-- Always include: Deployment and Service as minimum
-- Security defaults (apply unless explicitly told otherwise):
-  * On containers[].securityContext ONLY: runAsNonRoot, allowPrivilegeEscalation, readOnlyRootFilesystem, capabilities
-  * On spec.securityContext (pod-level) use ONLY: runAsNonRoot, runAsUser, fsGroup, seccompProfile
-  * NEVER put allowPrivilegeEscalation or readOnlyRootFilesystem at pod-level securityContext
-  * Set CPU and memory requests and limits on every container
-- Probes MUST use httpGet format when health path is provided:
-    readinessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 5
-      periodSeconds: 10
-    livenessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 15
-      periodSeconds: 20
-- Use imagePullPolicy: IfNotPresent for local development
-- Use app labels consistently between Deployment selector and Service selector
-- Never hardcode credentials in env vars — use secretKeyRef references only
-- Use rolling update strategy with maxSurge: 1, maxUnavailable: 0
+- Do NOT write anything like "Here is the manifest:" or "This deployment..."
+- Do NOT add any text after the last YAML document
 
-CORRECT pod-level securityContext example:
-  securityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    fsGroup: 2000
+Always include: Deployment and Service.
 
-CORRECT container-level securityContext example:
-  securityContext:
-    allowPrivilegeEscalation: false
-    readOnlyRootFilesystem: true
-    runAsNonRoot: true
-    capabilities:
-      drop:
-      - ALL
+Security defaults:
+- Container securityContext ONLY: runAsNonRoot, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities.drop: [ALL]
+- Pod securityContext ONLY: runAsNonRoot: true, runAsUser: 1000, fsGroup: 2000
+- Set resources.requests and resources.limits on every container
 
-LABELS to apply:
+Probes when health path is known (use httpGet format):
+  readinessProbe:
+    httpGet:
+      path: /health
+      port: 8000
+    initialDelaySeconds: 5
+    periodSeconds: 10
+
+Labels:
   app: <app-name>
   app.kubernetes.io/name: <app-name>
   app.kubernetes.io/managed-by: kube-assistant
+
+Rolling update strategy: maxSurge: 1, maxUnavailable: 0
+imagePullPolicy: IfNotPresent
 """
 
 
 def _extract_yaml_content(text: str) -> str:
-    """Extract YAML content from LLM response, stripping markdown fences."""
+    """
+    Extract YAML content from LLM response, stripping markdown fences,
+    preamble text, and any trailing commentary.
+    """
     # Remove markdown code fences
-    text = re.sub(r"```ya?ml\s*", "", text)
+    text = re.sub(r"```ya?ml\s*", "", text, flags=re.IGNORECASE)
     text = re.sub(r"```\s*", "", text)
-    # Strip leading/trailing whitespace
-    return text.strip()
+
+    # Find the first line that looks like the start of a YAML document
+    # Valid YAML Kubernetes manifest starts with: ---, apiVersion:, kind:
+    lines = text.splitlines()
+    start_idx = 0
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if (stripped.startswith("---") or
+                stripped.startswith("apiVersion:") or
+                stripped.startswith("kind:")):
+            start_idx = i
+            break
+
+    text = "\n".join(lines[start_idx:])
+
+    # Strip trailing prose after the last YAML document
+    # Find the last line that looks like YAML content
+    lines = text.splitlines()
+    end_idx = len(lines)
+    for i in range(len(lines) - 1, -1, -1):
+        stripped = lines[i].strip()
+        # Stop at lines that look like prose explanation
+        if stripped and not stripped.startswith("#"):
+            # If a line has no indentation and no YAML structure, it may be prose
+            if (not stripped.startswith("-") and
+                    not stripped.startswith("apiVersion") and
+                    not stripped.startswith("kind") and
+                    not stripped.startswith("metadata") and
+                    not stripped.startswith("spec") and
+                    not stripped.startswith("data") and
+                    ":" not in stripped and
+                    not stripped.startswith("---")):
+                end_idx = i
+                continue
+        break
+
+    return "\n".join(lines[:end_idx]).strip()
 
 
 def _compute_manifest_hash(manifests: list[dict]) -> str:
