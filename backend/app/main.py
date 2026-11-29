@@ -84,7 +84,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("database_migrations_complete")
     except Exception as e:
         logger.error("database_migrations_failed", error=str(e))
-        # Do not crash — the app can still serve health checks
+
+    # 4. Initialise Qdrant collection
+    try:
+        from app.rag.qdrant_client import ensure_collection_exists
+        await ensure_collection_exists()
+        logger.info("qdrant_collection_ready")
+    except Exception as e:
+        logger.warning("qdrant_collection_init_failed", error=str(e))
+        # Non-fatal — RAG features will be unavailable but chat still works
 
     logger.info("application_started")
 
@@ -156,11 +164,13 @@ def create_app() -> FastAPI:
     from app.api.routes.system import router as system_router
     from app.api.routes.models import router as models_router
     from app.api.routes.chat import router as chat_router
+    from app.api.routes.rag import router as rag_router
 
     app.include_router(health_router, prefix="/api")
     app.include_router(system_router, prefix="/api/v1")
     app.include_router(models_router, prefix="/api/v1")
     app.include_router(chat_router, prefix="/api/v1")
+    app.include_router(rag_router, prefix="/api/v1")
 
     return app
 

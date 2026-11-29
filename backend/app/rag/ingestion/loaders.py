@@ -52,8 +52,8 @@ def load_text(path: Path) -> str:
 def load_pdf(path: Path) -> str:
     """Extract text from a PDF using pymupdf."""
     try:
-        import fitz  # pymupdf
-        doc = fitz.open(str(path))
+        import pymupdf
+        doc = pymupdf.open(str(path))
         pages = []
         for page in doc:
             pages.append(page.get_text())
@@ -108,6 +108,11 @@ def load_yaml(path: Path) -> tuple[str, list[dict]]:
 def load_dockerfile(path: Path) -> str:
     """Load a Dockerfile as plain text."""
     return path.read_text(encoding="utf-8", errors="replace")
+
+
+def should_skip_file_path(path: Path) -> bool:
+    """Return True if this file path should not be ingested (by path alone)."""
+    return should_skip_file(path)
 
 
 def load_document(path: Path) -> tuple[str, DocType]:

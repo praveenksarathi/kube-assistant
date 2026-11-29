@@ -21,7 +21,7 @@ from app.core.exceptions import OllamaUnavailableError
 from app.core.logging import get_logger
 from app.database.engine import get_db
 from app.llm.client import get_ollama_client
-from app.llm.prompts import build_chat_messages
+from app.llm.prompts import build_chat_messages, format_retrieved_documents
 from app.schemas.chat import (
     ChatRequest,
     ConversationListResponse,
@@ -55,15 +55,14 @@ async def _stream_chat(
     Core streaming generator:
     1. Load conversation history
     2. Persist user message
-    3. Stream tokens from Ollama
-    4. Persist complete assistant response
-    5. Send done event
+    3. Retrieve relevant documents from Qdrant (RAG)
+    4. Build prompt with retrieved context
+    5. Stream tokens from Ollama
+    6. Persist complete assistant response
+    7. Send done event with citations
     """
     settings = get_settings()
     client = get_ollama_client()
-
-    # Emit status
-    yield _sse_event("status", {"message": "Thinking…", "node": "llm"})
 
     # Load history
     history = await get_conversation_history(db, conversation_id)
@@ -72,10 +71,28 @@ async def _stream_chat(
     await append_message(db, conversation_id, "user", message)
     await db.commit()
 
+    # RAG retrieval
+    retrieved_docs = []
+    retrieved_context = ""
+    yield _sse_event("status", {"message": "Searching knowledge base…", "node": "rag"})
+    try:
+        from app.rag.retrieval.retriever import retrieve
+        retrieved_docs = await retrieve(query=message, top_k=settings.rag_top_k_final)
+        if retrieved_docs:
+            retrieved_context = format_retrieved_documents(
+                [d.to_dict() for d in retrieved_docs]
+            )
+            logger.debug("rag_retrieved", count=len(retrieved_docs))
+    except Exception as e:
+        # RAG failure is non-fatal — fall back to LLM-only
+        logger.warning("rag_retrieval_failed", error=str(e))
+
     # Build messages for Ollama
+    yield _sse_event("status", {"message": "Generating response…", "node": "llm"})
     messages = build_chat_messages(
         conversation_history=history,
         user_message=message,
+        retrieved_context=retrieved_context,
     )
 
     # Stream tokens
@@ -104,13 +121,18 @@ async def _stream_chat(
         })
         return
 
-    # Persist assistant response
-    await append_message(db, conversation_id, "assistant", full_response)
+    # Persist assistant response with citation metadata
+    citations = [d.to_dict() for d in retrieved_docs]
+    await append_message(
+        db, conversation_id, "assistant", full_response,
+        metadata={"citations": citations} if citations else None,
+    )
     await db.commit()
 
     yield _sse_event("done", {
         "conversation_id": conversation_id,
         "message_length": len(full_response),
+        "citations": citations,
     })
 
 
