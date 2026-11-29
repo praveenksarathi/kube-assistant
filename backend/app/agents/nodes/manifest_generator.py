@@ -62,49 +62,65 @@ imagePullPolicy: IfNotPresent
 
 def _extract_yaml_content(text: str) -> str:
     """
-    Extract YAML content from LLM response, stripping markdown fences,
-    preamble text, and any trailing commentary.
+    Extract clean YAML from an LLM response that may contain
+    prose, markdown fences, or mixed content.
+
+    Strategy:
+    1. Strip markdown code fences
+    2. Split on --- document separators
+    3. For each segment, find the first valid YAML line and take from there
+    4. Validate each segment parses as YAML — discard invalid ones
+    5. Rejoin valid segments with ---
     """
-    # Remove markdown code fences
+    import yaml as _yaml
+
+    # Remove markdown fences
     text = re.sub(r"```ya?ml\s*", "", text, flags=re.IGNORECASE)
     text = re.sub(r"```\s*", "", text)
 
-    # Find the first line that looks like the start of a YAML document
-    # Valid YAML Kubernetes manifest starts with: ---, apiVersion:, kind:
-    lines = text.splitlines()
-    start_idx = 0
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if (stripped.startswith("---") or
-                stripped.startswith("apiVersion:") or
-                stripped.startswith("kind:")):
-            start_idx = i
-            break
+    # Split into document segments
+    raw_segments = re.split(r"^---\s*$", text, flags=re.MULTILINE)
+    valid_segments = []
 
-    text = "\n".join(lines[start_idx:])
+    for segment in raw_segments:
+        if not segment.strip():
+            continue
 
-    # Strip trailing prose after the last YAML document
-    # Find the last line that looks like YAML content
-    lines = text.splitlines()
-    end_idx = len(lines)
-    for i in range(len(lines) - 1, -1, -1):
-        stripped = lines[i].strip()
-        # Stop at lines that look like prose explanation
-        if stripped and not stripped.startswith("#"):
-            # If a line has no indentation and no YAML structure, it may be prose
-            if (not stripped.startswith("-") and
-                    not stripped.startswith("apiVersion") and
-                    not stripped.startswith("kind") and
-                    not stripped.startswith("metadata") and
-                    not stripped.startswith("spec") and
-                    not stripped.startswith("data") and
-                    ":" not in stripped and
-                    not stripped.startswith("---")):
-                end_idx = i
-                continue
-        break
+        # Find first line that looks like YAML
+        lines = segment.splitlines()
+        start = 0
+        for i, line in enumerate(lines):
+            stripped = line.strip()
+            if (stripped.startswith("apiVersion:") or
+                    stripped.startswith("kind:") or
+                    stripped.startswith("metadata:")):
+                start = i
+                break
+        else:
+            # No YAML-looking line found — skip this segment
+            continue
 
-    return "\n".join(lines[:end_idx]).strip()
+        candidate = "\n".join(lines[start:]).strip()
+        if not candidate:
+            continue
+
+        # Validate it actually parses
+        try:
+            parsed = _yaml.safe_load(candidate)
+            if isinstance(parsed, dict) and "kind" in parsed:
+                valid_segments.append(candidate)
+        except _yaml.YAMLError:
+            continue
+
+    if not valid_segments:
+        # Last resort: return everything after the first apiVersion: line
+        for line in text.splitlines():
+            if line.strip().startswith("apiVersion:"):
+                idx = text.index(line)
+                return text[idx:].strip()
+        return text.strip()
+
+    return "\n---\n".join(valid_segments)
 
 
 def _compute_manifest_hash(manifests: list[dict]) -> str:
@@ -139,29 +155,20 @@ def _build_generation_prompt(state: WorkflowState) -> str:
     # Retrieved docs
     doc_context = format_retrieved_documents([dict(d) for d in docs]) if docs else ""
 
-    prompt = f"""Generate Kubernetes manifests for the following application:
+    prompt = f"""Generate Kubernetes manifests for this EXACT application. Use ONLY the details below.
 
-Application Details:
-- Type: {app_type}
-- Name: {app_name}
-- Container Image: {image}
-- Listening Port: {port}
-- Health Endpoint: {health_path or 'not detected'}
-- Environment Variables needed: {', '.join(env_vars) if env_vars else 'none detected'}
-- Replicas: {replicas}
+APPLICATION (do not change these values):
+  Name: {app_name}
+  Image: {image}
+  Port: {port}
+  Namespace: {namespace}
+  Replicas: {replicas}
+  Health endpoint: {health_path or 'none'}
+  App type: {app_type}
 
-Deployment Target:
-- Namespace: {namespace}
-
-Detected assumptions:
-{chr(10).join(f'- {a}' for a in assumptions) if assumptions else '- none'}
-
+Output ONLY YAML. Start with apiVersion: immediately.
+Generate a Deployment named '{app_name}' and a Service named '{app_name}'.
 """
-
-    if doc_context:
-        prompt += f"\nRelevant Kubernetes documentation:\n{doc_context}\n"
-
-    prompt += "\nGenerate the Deployment and Service manifests now:"
     return prompt
 
 
