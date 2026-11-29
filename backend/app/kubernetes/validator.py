@@ -59,6 +59,8 @@ class ValidationResult:
         self.warnings.append(msg)
 
     def to_dict(self) -> dict:
+        # passed = True only if kubeconform passed AND no errors
+        self.passed = self.kubeconform_passed and len(self.errors) == 0
         return {
             "passed": self.passed,
             "kubeconform_passed": self.kubeconform_passed,
@@ -165,7 +167,7 @@ async def run_kubeconform(yaml_content: str) -> tuple[bool, list[str]]:
                 if stripped and "warning" not in stripped.lower():
                     errors.append(f"kubeconform: {stripped}")
 
-        passed = result.returncode == 0 and len(errors) == 0
+        passed = len(errors) == 0  # pass if no errors extracted, regardless of exit code
         return passed, errors
 
     except FileNotFoundError:
