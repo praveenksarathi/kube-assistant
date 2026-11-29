@@ -50,5 +50,6 @@ async def manifest_validator_node(state: WorkflowState) -> dict:
 
     return {
         "validation_results": result_dict,
+        "validation_retry_count": state.get("validation_retry_count", 0) + 1,
         "node_history": ["manifest_validator"],
     }
