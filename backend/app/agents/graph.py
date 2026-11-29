@@ -73,18 +73,10 @@ def route_after_app_analyser(state: WorkflowState) -> str:
 def route_after_rag(state: WorkflowState) -> str:
     intent = state.get("intent", "general_question")
     if intent in {"deployment_execution", "deployment_planning", "manifest_generation"}:
-        # Go to manifest_generator if we have enough info:
-        # either an app_context with workspace, OR entities with image/app_name
         if not state.get("clarifications_needed"):
-            entities = state.get("intent_entities", {})
-            app_ctx = state.get("application_context") or {}
-            has_enough = (
-                entities.get("image") or
-                entities.get("app_name") or
-                app_ctx.get("app_type")
-            )
-            if has_enough:
-                return "manifest_generator"
+            # For deployment intents always go to manifest_generator
+            # The generator will use whatever entities are available
+            return "manifest_generator"
     return "response_generator"
 
 
