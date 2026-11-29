@@ -1,5 +1,19 @@
 export type MessageRole = 'user' | 'assistant' | 'system'
 
+export interface ApprovalData {
+  deployment_id: string
+  cluster_context: string
+  namespace: string
+  resources: Array<{ kind: string; name: string }>
+  combined_hash: string
+  validation_summary: {
+    passed: boolean
+    error_count: number
+    warning_count: number
+  }
+  manifests: Array<{ kind: string; name: string; yaml: string }>
+}
+
 export interface Message {
   id: string
   role: MessageRole
@@ -7,6 +21,7 @@ export interface Message {
   created_at: string
   metadata?: Record<string, unknown>
   isStreaming?: boolean
+  approvalData?: ApprovalData
 }
 
 export interface Conversation {

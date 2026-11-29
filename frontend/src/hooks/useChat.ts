@@ -122,6 +122,13 @@ export function useChat(): UseChatReturn {
                   ? { ...m, content: m.content + token }
                   : m
               ))
+            } else if (event === 'approval_required') {
+              // Attach approval data to the streaming message
+              setMessages(prev => prev.map(m =>
+                m.id === assistantMsgId
+                  ? { ...m, approvalData: d as unknown as import('../types/chat').ApprovalData, isStreaming: false }
+                  : m
+              ))
             } else if (event === 'done') {
               setMessages(prev => prev.map(m =>
                 m.id === assistantMsgId ? { ...m, isStreaming: false } : m

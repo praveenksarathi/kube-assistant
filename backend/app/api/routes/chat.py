@@ -50,11 +50,12 @@ _NODE_STATUS = {
     "context_resolver": "Resolving cluster context…",
     "rag_retriever": "Searching knowledge base…",
     "response_generator": "Generating response…",
+    "app_analyser": "Analysing application…",
     "deployment_planner": "Planning deployment…",
     "manifest_generator": "Generating manifests…",
     "manifest_validator": "Validating manifests…",
     "approval_manager": "Preparing approval request…",
-    "kubernetes_executor": "Executing on cluster…",
+    "kubernetes_executor": "Applying to cluster…",
     "deployment_verifier": "Verifying rollout…",
     "troubleshooter": "Analysing failure…",
 }
@@ -119,6 +120,20 @@ async def _run_agent_stream(
                 # Emit status event for each node transition
                 status_msg = _NODE_STATUS.get(node_name, f"Running {node_name}…")
                 yield _sse_event("status", {"message": status_msg, "node": node_name})
+
+                # Special handling: approval_manager needs db session and
+                # emits an approval_required SSE event
+                if node_name == "approval_manager":
+                    # Re-run with db session to persist the deployment record
+                    from app.agents.nodes.approval_manager import approval_manager_node
+                    node_output = await approval_manager_node(
+                        {**final_state, **node_output}, db_session=db
+                    )
+                    # Emit the approval_required event to the frontend
+                    exec_plan = node_output.get("execution_plan") or {}
+                    approval_req = exec_plan.get("approval_request", {})
+                    if approval_req:
+                        yield _sse_event("approval_required", approval_req)
 
                 # Merge node output into state
                 final_state = {**final_state, **node_output}

@@ -167,6 +167,7 @@ def create_app() -> FastAPI:
     from app.api.routes.rag import router as rag_router
     from app.api.routes.kubernetes import router as kubernetes_router
     from app.api.routes.manifests import router as manifests_router
+    from app.api.routes.deployments import router as deployments_router
 
     app.include_router(health_router, prefix="/api")
     app.include_router(system_router, prefix="/api/v1")
@@ -175,6 +176,7 @@ def create_app() -> FastAPI:
     app.include_router(rag_router, prefix="/api/v1")
     app.include_router(kubernetes_router, prefix="/api/v1")
     app.include_router(manifests_router, prefix="/api/v1")
+    app.include_router(deployments_router, prefix="/api/v1")
 
     return app
 

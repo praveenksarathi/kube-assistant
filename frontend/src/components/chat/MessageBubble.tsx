@@ -5,6 +5,8 @@ import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { Copy, Check } from 'lucide-react'
 import { useState } from 'react'
 import type { Message } from '../../types/chat'
+import { ApprovalCard } from '../approval/ApprovalCard'
+import { submitApprovalDecision } from '../../services/deploymentService'
 
 interface MessageBubbleProps {
   message: Message
@@ -49,6 +51,11 @@ export function MessageBubble({ message }: MessageBubbleProps) {
           : 'bg-card border border-border rounded-tl-sm'}`}>
         {isUser ? (
           <p className="whitespace-pre-wrap">{message.content}</p>
+        ) : message.approvalData ? (
+          <ApprovalCard
+            data={message.approvalData}
+            onDecision={submitApprovalDecision}
+          />
         ) : (
           <div className={`prose prose-sm prose-invert max-w-none
             ${message.isStreaming ? 'streaming-cursor' : ''}`}>
