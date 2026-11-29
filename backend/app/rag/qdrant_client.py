@@ -116,8 +116,6 @@ async def search_dense(
     settings = get_settings()
     client = get_qdrant_client()
 
-    from qdrant_client.models import NamedVector, QueryRequest
-
     query_filter = None
     if version_filter:
         query_filter = Filter(
