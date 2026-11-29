@@ -45,11 +45,22 @@ def route_after_intent(state: WorkflowState) -> str:
 
 def route_after_context(state: WorkflowState) -> str:
     intent = state.get("intent", "general_question")
-    if intent in {
-        "deployment_execution", "deployment_planning",
-        "manifest_generation", "app_analysis",
-    }:
+    entities = state.get("intent_entities", {})
+
+    if intent in {"deployment_execution", "deployment_planning", "manifest_generation"}:
+        # If the user provided an image name, we have enough to generate manifests
+        # without analysing a local workspace — skip app_analyser
+        if entities.get("image") or entities.get("app_name"):
+            return "rag_retriever"
+        # Only run app_analyser if there's a workspace to analyse
+        app_ctx = state.get("application_context") or {}
+        if app_ctx.get("workspace_path"):
+            return "app_analyser"
+        return "rag_retriever"
+
+    if intent == "app_analysis":
         return "app_analyser"
+
     return "rag_retriever"
 
 

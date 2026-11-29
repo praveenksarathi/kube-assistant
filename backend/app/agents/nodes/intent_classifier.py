@@ -87,6 +87,42 @@ def _keyword_fallback(request: str) -> str:
     return "general_question"
 
 
+def _extract_entities_from_text(request: str) -> dict:
+    """
+    Extract key entities from the request text as a fallback
+    when the LLM doesn't return structured JSON.
+    """
+    import re
+    entities = {}
+
+    # Extract image name (pattern: word:word or word/word:word)
+    image_match = re.search(r'\b([\w./\-]+:[\w.\-]+)\b', request)
+    if image_match:
+        entities["image"] = image_match.group(1)
+
+    # Extract port number
+    port_match = re.search(r'\bport\s+(\d+)\b|\bon\s+(\d+)\b', request, re.IGNORECASE)
+    if port_match:
+        entities["port"] = int(port_match.group(1) or port_match.group(2))
+
+    # Extract namespace
+    ns_match = re.search(r'\b(?:to|in|into)\s+(?:the\s+)?(\w+)\s+namespace\b', request, re.IGNORECASE)
+    if ns_match:
+        entities["namespace"] = ns_match.group(1)
+
+    # Extract app name (called/named X)
+    name_match = re.search(r'\bcalled\s+([\w\-]+)\b|\bnamed\s+([\w\-]+)\b', request, re.IGNORECASE)
+    if name_match:
+        entities["app_name"] = name_match.group(1) or name_match.group(2)
+
+    # Extract replicas
+    replicas_match = re.search(r'\b(\d+)\s+replicas?\b', request, re.IGNORECASE)
+    if replicas_match:
+        entities["replicas"] = int(replicas_match.group(1))
+
+    return entities
+
+
 def _extract_json(text: str) -> dict | None:
     """Extract JSON object from LLM response text."""
     # Try direct parse
@@ -146,14 +182,22 @@ async def intent_classifier_node(state: WorkflowState) -> dict:
             )
             intent = _keyword_fallback(request)
             confidence = 0.5
+            entities = _extract_entities_from_text(request)
 
     except Exception as e:
         logger.warning("intent_classifier_llm_failed", error=str(e))
         intent = _keyword_fallback(request)
         confidence = 0.4
+        entities = _extract_entities_from_text(request)
 
     # Clean entities — remove None values
     clean_entities = {k: v for k, v in entities.items() if v is not None}
+
+    # Always augment with regex extraction in case LLM missed anything
+    regex_entities = _extract_entities_from_text(request)
+    for k, v in regex_entities.items():
+        if k not in clean_entities:
+            clean_entities[k] = v
 
     logger.info(
         "intent_classified",

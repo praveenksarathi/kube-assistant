@@ -104,7 +104,7 @@ def _build_generation_prompt(state: WorkflowState) -> str:
 
     # Application properties
     app_type = app_ctx.get("app_type", "unknown")
-    port = app_ctx.get("detected_port", 8000)
+    port = app_ctx.get("detected_port") or entities.get("port", 8000)
     health_path = app_ctx.get("detected_health_path", "")
     env_vars = app_ctx.get("env_var_names", [])
     assumptions = app_ctx.get("assumptions", [])
