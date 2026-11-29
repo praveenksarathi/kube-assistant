@@ -116,20 +116,23 @@ async def search_dense(
     settings = get_settings()
     client = get_qdrant_client()
 
+    from qdrant_client.models import NamedVector, QueryRequest
+
     query_filter = None
     if version_filter:
         query_filter = Filter(
             must=[FieldCondition(key="version", match=MatchValue(value=version_filter))]
         )
 
-    results = await client.search(
+    results = await client.query_points(
         collection_name=settings.qdrant_collection,
-        query_vector=(DENSE_VECTOR_NAME, vector),
+        query=vector,
+        using=DENSE_VECTOR_NAME,
         limit=top_k,
         query_filter=query_filter,
         with_payload=True,
     )
-    return results
+    return results.points
 
 
 async def search_sparse(
@@ -141,18 +144,16 @@ async def search_sparse(
     settings = get_settings()
     client = get_qdrant_client()
 
-    from qdrant_client.models import SparseVector, NamedSparseVector
+    from qdrant_client.models import SparseVector
 
-    results = await client.search(
+    results = await client.query_points(
         collection_name=settings.qdrant_collection,
-        query_vector=NamedSparseVector(
-            name=SPARSE_VECTOR_NAME,
-            vector=SparseVector(indices=indices, values=values),
-        ),
+        query=SparseVector(indices=indices, values=values),
+        using=SPARSE_VECTOR_NAME,
         limit=top_k,
         with_payload=True,
     )
-    return results
+    return results.points
 
 
 async def delete_by_source_path(source_path: str) -> int:
