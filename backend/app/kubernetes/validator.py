@@ -117,27 +117,53 @@ async def run_kubeconform(yaml_content: str) -> tuple[bool, list[str]]:
         )
 
         errors = []
-        # kubeconform outputs one JSON object per line
-        for line in result.stdout.splitlines():
-            line = line.strip()
-            if not line:
-                continue
+        # kubeconform -output json outputs a single JSON array
+        stdout = result.stdout.strip()
+        if stdout:
             try:
-                obj = json.loads(line)
-                if obj.get("status") == "invalid" or obj.get("status") == "error":
-                    msg = obj.get("msg", "") or obj.get("err", "")
-                    name = obj.get("name", "")
-                    errors.append(f"{name}: {msg}" if name else msg)
+                # Try parsing as a JSON array first (kubeconform >= 0.6)
+                results_list = json.loads(stdout)
+                if isinstance(results_list, list):
+                    for obj in results_list:
+                        status = obj.get("status", "")
+                        if status in ("invalid", "error", "statusInvalid"):
+                            name = obj.get("name", "")
+                            msg = obj.get("msg", "") or obj.get("err", "")
+                            # Include validation error details if present
+                            val_errors = obj.get("validationErrors", [])
+                            if val_errors:
+                                for ve in val_errors:
+                                    ve_path = ve.get("path", "")
+                                    ve_msg = ve.get("msg", "")
+                                    detail = f"{ve_path}: {ve_msg}" if ve_path else ve_msg
+                                    errors.append(f"{name}: {detail}" if name else detail)
+                            elif msg:
+                                errors.append(f"{name}: {msg}" if name else msg)
+                elif isinstance(results_list, dict):
+                    # Single object
+                    if results_list.get("status") in ("invalid", "error", "statusInvalid"):
+                        errors.append(results_list.get("msg", "Schema validation failed"))
             except json.JSONDecodeError:
-                # Non-JSON output from kubeconform (e.g. stderr mixed in)
-                if line and not line.startswith("{"):
-                    errors.append(line)
+                # Fallback: try line-by-line parsing
+                for line in stdout.splitlines():
+                    line = line.strip()
+                    if not line or not line.startswith("{"):
+                        continue
+                    try:
+                        obj = json.loads(line)
+                        if obj.get("status") in ("invalid", "error", "statusInvalid"):
+                            msg = obj.get("msg", "") or obj.get("err", "")
+                            name = obj.get("name", "")
+                            errors.append(f"{name}: {msg}" if name else msg)
+                    except json.JSONDecodeError:
+                        pass
 
-        # Also check stderr
+        # Check stderr for any additional errors
         if result.stderr.strip():
             for line in result.stderr.splitlines():
-                if line.strip():
-                    errors.append(f"kubeconform: {line.strip()}")
+                stripped = line.strip()
+                if stripped and "warning" not in stripped.lower():
+                    errors.append(f"kubeconform: {stripped}")
 
         passed = result.returncode == 0 and len(errors) == 0
         return passed, errors

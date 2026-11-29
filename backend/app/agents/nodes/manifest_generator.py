@@ -33,17 +33,42 @@ REQUIREMENTS:
 - Separate multiple resources with ---
 - Always include: Deployment and Service as minimum
 - Security defaults (apply unless explicitly told otherwise):
-  * runAsNonRoot: true in securityContext
-  * allowPrivilegeEscalation: false
-  * readOnlyRootFilesystem: true where possible
-  * Drop ALL capabilities
-  * Set CPU and memory requests and limits
+  * On containers[].securityContext ONLY: runAsNonRoot, allowPrivilegeEscalation, readOnlyRootFilesystem, capabilities
+  * On spec.securityContext (pod-level) use ONLY: runAsNonRoot, runAsUser, fsGroup, seccompProfile
+  * NEVER put allowPrivilegeEscalation or readOnlyRootFilesystem at pod-level securityContext
+  * Set CPU and memory requests and limits on every container
+- Probes MUST use httpGet format when health path is provided:
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: 8000
+      initialDelaySeconds: 5
+      periodSeconds: 10
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: 8000
+      initialDelaySeconds: 15
+      periodSeconds: 20
 - Use imagePullPolicy: IfNotPresent for local development
-- Add readinessProbe if health path is known
-- Add livenessProbe if health path is known
 - Use app labels consistently between Deployment selector and Service selector
 - Never hardcode credentials in env vars — use secretKeyRef references only
 - Use rolling update strategy with maxSurge: 1, maxUnavailable: 0
+
+CORRECT pod-level securityContext example:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    fsGroup: 2000
+
+CORRECT container-level securityContext example:
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    capabilities:
+      drop:
+      - ALL
 
 LABELS to apply:
   app: <app-name>
