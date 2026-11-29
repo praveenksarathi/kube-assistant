@@ -1,0 +1,38 @@
+# Ensure consistent LF line endings in the repository.
+# WSL and Linux tools expect LF; this prevents CRLF from being committed.
+
+* text=auto eol=lf
+
+# Binary files — no line ending conversion
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.tar.gz binary
+*.whl binary
+*.pyc binary
+
+# Explicitly text
+*.py text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.sh text eol=lf
+*.env text eol=lf
+*.example text eol=lf
+*.toml text eol=lf
+*.ini text eol=lf
+*.cfg text eol=lf
+Dockerfile text eol=lf
+*.mako text eol=lf
+*.conf text eol=lf
+*.sql text eol=lf

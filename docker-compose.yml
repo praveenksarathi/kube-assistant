@@ -1,0 +1,79 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.9.0
+    container_name: kube-assistant-qdrant
+    ports:
+      # Bind to localhost only — never expose to external interfaces
+      - "127.0.0.1:6333:6333"   # HTTP REST API
+      - "127.0.0.1:6334:6334"   # gRPC
+    volumes:
+      - ./data/qdrant:/qdrant/storage:z
+    environment:
+      - QDRANT__SERVICE__GRPC_PORT=6334
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:6333/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: kube-assistant-backend
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data/sqlite:/app/data/sqlite:z
+      - ./workspaces:/app/workspaces:ro,z
+      - ./knowledge:/app/knowledge:ro,z
+      # Mount kubeconfig read-only. Path configured via KUBECONFIG_PATH env var.
+      - ${KUBECONFIG_PATH:-./data/assistant-kubeconfig.yaml}:/app/data/assistant-kubeconfig.yaml:ro,z
+    environment:
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - DATABASE_URL=sqlite+aiosqlite:////app/data/sqlite/kube_assistant.db
+      - QDRANT_URL=http://qdrant:6333
+      - QDRANT_COLLECTION=${QDRANT_COLLECTION:-kube_assistant_docs}
+      - KUBECONFIG_PATH=/app/data/assistant-kubeconfig.yaml
+      - KUBERNETES_CONTEXT=${KUBERNETES_CONTEXT:-kind-kube-assistant}
+      - PERMITTED_NAMESPACES=${PERMITTED_NAMESPACES:-dev,staging}
+      - LLM_MODEL=${LLM_MODEL:-qwen3:4b-q4_K_M}
+      - EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
+      - LLM_CONTEXT_LENGTH=${LLM_CONTEXT_LENGTH:-4096}
+      - LLM_NUM_PARALLEL=${LLM_NUM_PARALLEL:-1}
+      - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0.1}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - LOG_FORMAT=${LOG_FORMAT:-json}
+      - ENVIRONMENT=${ENVIRONMENT:-production}
+      - APPROVAL_TOKEN_EXPIRY_MINUTES=${APPROVAL_TOKEN_EXPIRY_MINUTES:-30}
+      - MAX_MANIFEST_RETRY=${MAX_MANIFEST_RETRY:-2}
+      - RAG_TOP_K_FINAL=${RAG_TOP_K_FINAL:-8}
+      - RAG_VERSION_FILTER=${RAG_VERSION_FILTER:-true}
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: kube-assistant-frontend
+    ports:
+      - "127.0.0.1:3000:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+# Named volumes are not used — all data goes to ./data for easy inspection and backup.
+# Note: The kind cluster runs outside Docker Compose. The backend accesses it
+# via the mounted kubeconfig file.

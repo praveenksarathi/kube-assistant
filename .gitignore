@@ -1,0 +1,72 @@
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.venv/
+venv/
+env/
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+.eggs/
+*.so
+*.dylib
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Data (never commit runtime data)
+data/sqlite/
+data/qdrant/
+data/schemas/
+workspaces/
+*.db
+*.db-shm
+*.db-wal
+
+# Node
+node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/build/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log
+logs/
+
+# Docker
+*.override.yml
+
+# Kubernetes credentials — never commit
+kubeconfig
+*.kubeconfig
+assistant-kubeconfig.yaml
+data/assistant-kubeconfig.yaml
+
+# Knowledge base downloads (large; re-downloadable)
+knowledge/kubernetes/*.html
+knowledge/kubernetes/*.pdf
+knowledge/helm/*.html
