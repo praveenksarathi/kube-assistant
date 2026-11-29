@@ -40,7 +40,11 @@ def get_qdrant_client() -> AsyncQdrantClient:
     global _client
     if _client is None:
         settings = get_settings()
-        _client = AsyncQdrantClient(url=settings.qdrant_url, timeout=30)
+        _client = AsyncQdrantClient(
+            url=settings.qdrant_url,
+            timeout=30,
+            check_compatibility=False,
+        )
     return _client
 
 
