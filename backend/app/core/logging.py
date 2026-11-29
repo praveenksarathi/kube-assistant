@@ -60,14 +60,14 @@ def configure_logging(log_level: str = "INFO", log_format: str = "console") -> N
         cache_logger_on_first_use=True,
     )
 
-    # Bridge standard library logging into structlog
-    logging.basicConfig(
-        format="%(message)s",
-        stream=sys.stdout,
-        level=level,
-        handlers=[handler],
-        force=True,
-    )
+    # Bridge standard library logging into structlog.
+    # Use force=True to reconfigure if already set up (e.g. by uvicorn).
+    # Pass handlers separately — do not mix with stream/filename.
+    root_logger = logging.getLogger()
+    root_logger.setLevel(level)
+    # Remove any existing handlers uvicorn may have added
+    root_logger.handlers.clear()
+    root_logger.addHandler(handler)
 
     # Silence noisy libraries
     for noisy in ("uvicorn.access", "httpx", "httpcore", "kubernetes"):
