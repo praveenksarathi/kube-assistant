@@ -155,19 +155,29 @@ def _build_generation_prompt(state: WorkflowState) -> str:
     # Retrieved docs
     doc_context = format_retrieved_documents([dict(d) for d in docs]) if docs else ""
 
-    prompt = f"""Generate Kubernetes manifests for this EXACT application. Use ONLY the details below.
+    prompt = f"""Generate TWO Kubernetes resources for this application. Output ONLY YAML, nothing else.
 
-APPLICATION (do not change these values):
-  Name: {app_name}
-  Image: {image}
-  Port: {port}
-  Namespace: {namespace}
-  Replicas: {replicas}
-  Health endpoint: {health_path or 'none'}
-  App type: {app_type}
+RESOURCE 1 — Deployment:
+  apiVersion: apps/v1
+  kind: Deployment
+  name: {app_name}
+  namespace: {namespace}
+  image: {image}
+  containerPort: {port}
+  replicas: {replicas}
+  health path: {health_path or 'none'}
 
-Output ONLY YAML. Start with apiVersion: immediately.
-Generate a Deployment named '{app_name}' and a Service named '{app_name}'.
+RESOURCE 2 — Service:
+  apiVersion: v1
+  kind: Service
+  name: {app_name}
+  namespace: {namespace}
+  port: {port}
+  targetPort: {port}
+  selector: app={app_name}
+
+Start output with the Deployment (apiVersion: apps/v1), then --- separator, then the Service.
+Apply security defaults: runAsNonRoot, resource limits, readiness probe if health path provided.
 """
     return prompt
 
