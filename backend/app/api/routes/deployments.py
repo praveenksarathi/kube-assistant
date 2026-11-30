@@ -1,15 +1,20 @@
 """
 Deployment history and approval endpoints.
 
-POST /api/v1/deployments/{id}/approve  — approve or reject a pending deployment
+POST /api/v1/deployments/{id}/approve  — approve or reject; executes immediately on approval
 GET  /api/v1/deployments/history       — list deployment history
 GET  /api/v1/deployments/{id}          — get deployment detail
+GET  /api/v1/deployments/{id}/status   — poll deployment rollout status
 """
+
+import json
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 
 from app.api.dependencies import DbSession
+from app.core.exceptions import ApprovalError
 from app.core.logging import get_logger
 from app.database.models import Deployment
 from app.schemas.deployment import (
@@ -20,7 +25,6 @@ from app.schemas.deployment import (
     DeploymentHistoryResponse,
 )
 from app.security.approval import process_approval_decision
-from app.core.exceptions import ApprovalError
 
 router = APIRouter(prefix="/deployments", tags=["Deployments"])
 logger = get_logger(__name__)
@@ -35,13 +39,13 @@ async def approve_deployment(
     """
     Approve or reject a pending deployment.
 
-    - decision: "approve" or "reject"
+    On approval: immediately applies the manifests to the cluster,
+    records the result, and returns execution status.
 
-    On approval, the LangGraph workflow resumes and applies the manifests.
-    On rejection, no changes are made to the cluster.
+    On rejection: no cluster changes are made.
 
-    Security: approval is bound to the exact manifest hash stored when
-    the approval was requested. If manifests changed, execution is blocked.
+    Security: the manifest hash is verified before execution.
+    If the manifests changed after approval was requested, execution is blocked.
     """
     try:
         deployment = await process_approval_decision(
@@ -53,22 +57,103 @@ async def approve_deployment(
     except ApprovalError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    if request.decision == "approve":
-        message = "Deployment approved. The workflow will now apply the manifests."
+    if request.decision == "reject":
+        logger.info("deployment_rejected", deployment_id=deployment_id)
+        return ApprovalResponse(
+            deployment_id=deployment_id,
+            decision="reject",
+            status="rejected",
+            message="Deployment rejected. No changes were made to the cluster.",
+        )
+
+    # --- EXECUTE on approval ---
+    logger.info(
+        "deployment_executing",
+        deployment_id=deployment_id,
+        namespace=deployment.namespace,
+    )
+
+    try:
+        manifests = json.loads(deployment.manifest_json)
+    except (json.JSONDecodeError, TypeError) as e:
+        raise HTTPException(status_code=500, detail=f"Could not parse stored manifests: {e}")
+
+    # Apply manifests to the cluster
+    execution_result = {"succeeded": False, "operations_performed": [], "errors": []}
+    deployment_status = "failed"
+
+    try:
+        from app.kubernetes.writer import apply_manifests
+        results = await apply_manifests(manifests, deployment.namespace)
+
+        failed = [r for r in results if r.get("error")]
+        succeeded = [r for r in results if not r.get("error")]
+
+        execution_result = {
+            "succeeded": len(failed) == 0,
+            "operations_performed": [
+                f"{r.get('action', 'apply')} {r.get('resource_kind')}/{r.get('resource_name')}"
+                for r in succeeded
+            ],
+            "errors": [
+                f"{r.get('resource_kind')}/{r.get('resource_name')}: {r.get('error')}"
+                for r in failed
+            ],
+            "api_responses": results,
+        }
+        deployment_status = "succeeded" if execution_result["succeeded"] else "failed"
+
+    except Exception as e:
+        logger.error("deployment_execution_error", deployment_id=deployment_id, error=str(e))
+        execution_result["errors"].append(str(e))
+
+    # Persist execution result
+    deployment.execution_result_json = json.dumps(execution_result)
+    deployment.deployment_status = deployment_status
+    deployment.executed_at = datetime.now(timezone.utc)
+    deployment.approval_status = "consumed"
+    deployment.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    # Verify rollout if execution succeeded
+    rollout_info = {}
+    if execution_result["succeeded"]:
+        try:
+            from app.kubernetes.reader import get_deployment_status
+            # Find the deployment name from operations
+            dep_name = None
+            for op in execution_result["operations_performed"]:
+                if "Deployment/" in op:
+                    dep_name = op.split("Deployment/")[-1]
+                    break
+            if dep_name:
+                rollout_info = await get_deployment_status(deployment.namespace, dep_name)
+        except Exception as e:
+            logger.warning("rollout_check_failed", error=str(e))
+
+    if execution_result["succeeded"]:
+        message = (
+            f"Deployment executed successfully. "
+            f"{len(execution_result['operations_performed'])} resource(s) applied to namespace '{deployment.namespace}'."
+        )
+        if rollout_info:
+            ready = rollout_info.get("ready_replicas", 0)
+            desired = rollout_info.get("desired_replicas", 0)
+            message += f" Replicas: {ready}/{desired} ready."
     else:
-        message = "Deployment rejected. No changes were made to the cluster."
+        message = f"Deployment failed: {'; '.join(execution_result['errors'])}"
 
     logger.info(
-        "approval_decision",
+        "deployment_complete",
         deployment_id=deployment_id,
-        decision=request.decision,
+        succeeded=execution_result["succeeded"],
         namespace=deployment.namespace,
     )
 
     return ApprovalResponse(
         deployment_id=deployment_id,
-        decision=request.decision,
-        status=deployment.approval_status,
+        decision="approve",
+        status=deployment_status,
         message=message,
     )
 
