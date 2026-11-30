@@ -2,7 +2,7 @@
 
 **Last updated:** 2025-11  
 **Git branch:** main  
-**Latest commit:** a253ec9 — fix: always route deployment_execution to manifest_generator; remove NamedVector import; fix validator passed logic  
+**Latest commit:** de89fd2 — fix: explicitly request both Deployment and Service in generation prompt  
 **Repository:** https://github.com/praveenksarathi/kube-assistant  
 **WSL path:** /home/praveen/projects/kube-assistant  
 **Working tree:** Clean — no uncommitted changes
@@ -11,7 +11,7 @@
 
 ## 1. Project Overview
 
-A fully local, AI-powered Kubernetes deployment assistant. Users describe what they want in natural language. The assistant classifies intent, retrieves relevant documentation from Qdrant RAG, generates Kubernetes manifests, validates them with kubeconform, requires human approval before any cluster mutation, then deploys and verifies the rollout. Everything runs locally — Ollama on Windows, backend in WSL2, kind cluster for Kubernetes.
+A fully local, AI-powered Kubernetes deployment assistant. Users describe what they want in natural language. The assistant classifies intent, retrieves relevant documentation from Qdrant RAG, generates Kubernetes manifests, validates them with kubeconform, requires human approval before any cluster mutation, then deploys and verifies the rollout. Everything runs locally — Ollama on Windows for GPU inference, backend in WSL2, kind cluster for Kubernetes.
 
 ---
 
@@ -19,199 +19,157 @@ A fully local, AI-powered Kubernetes deployment assistant. Users describe what t
 
 ```
 Windows 11
-├── Ollama (native, GPU)          → http://172.30.48.1:11434
-│   ├── qwen3:4b
-│   └── nomic-embed-text
+├── Ollama (native, GPU-accelerated)   → http://172.30.48.1:11434
+│   ├── qwen3:4b                       (LLM, ~2.5 GB VRAM)
+│   └── nomic-embed-text               (embeddings, ~300 MB VRAM)
 └── WSL2 / Ubuntu 24.04
-    ├── FastAPI backend           → http://127.0.0.1:8000
-    ├── React frontend            → http://127.0.0.1:3000
+    ├── FastAPI backend                → http://127.0.0.1:8000
+    ├── React frontend                 → http://127.0.0.1:3000
     └── Docker
-        ├── Qdrant v1.13.6        → http://127.0.0.1:6333
-        └── kind cluster (v1.30.0, 3 nodes)
+        ├── Qdrant v1.13.6             → http://127.0.0.1:6333
+        └── kind cluster (v1.30.0)
+            ├── kube-assistant-control-plane
+            ├── kube-assistant-worker
+            └── kube-assistant-worker2
 ```
 
-**LangGraph workflow (current state):**
+**LangGraph workflow (fully implemented and verified):**
 ```
 intent_classifier
-    ↓
-context_resolver  (for deployment/k8s intents)
-    ↓
-app_analyser  (only if workspace_path provided)
+    ↓ (deployment intents)
+context_resolver
+    ↓ (if workspace_path set)
+app_analyser  [optional]
     ↓
 rag_retriever
-    ↓
-manifest_generator  (for deployment_execution intent — ALWAYS)
+    ↓ (deployment_execution intent — always)
+manifest_generator
     ↓
 manifest_validator  (kubeconform + structural checks)
+    ↓ (passed=true)
+approval_manager  → emits approval_required SSE event
+    ↓ [SUSPEND — POST /api/v1/deployments/{id}/approve]
+[approval recorded in DB]
+    ↓ [immediately on approval]
+apply_manifests() → Kubernetes Python client
     ↓
-approval_manager  (emits approval_required SSE, creates DB record)
+get_deployment_status() → rollout check
     ↓
-[SUSPENDED — awaiting POST /api/v1/deployments/{id}/approve]
-    ↓
-kubernetes_executor  (apply_manifests via Python client)
-    ↓
-deployment_verifier  (polls rollout status)
-    ↓
-response_generator
+response_generator → SSE tokens → done
+```
+
+**All other intents (general questions, resource inspection, troubleshooting):**
+```
+intent_classifier → rag_retriever → response_generator
 ```
 
 ---
 
-## 3. Completed Milestones
+## 3. Completed Milestones — All Verified
 
-| Milestone | Status | Verified |
+| Milestone | Status | Verification |
 |---|---|---|
-| M1: Foundation (FastAPI, SQLite, health, diagnostics) | ✅ | Yes |
-| M2: Ollama integration, streaming chat, React UI | ✅ | Yes |
-| M3: RAG pipeline (ingest, hybrid retrieval, citations) | ✅ | Yes |
-| M4: LangGraph agent workflow | ✅ | Yes |
-| M5: Kubernetes integration (read-only) | ✅ | Yes |
-| M6: Manifest generation + kubeconform validation | ✅ | Yes — `/api/v1/manifests/generate` returns `passed: true` |
-| M7: Approval workflow (backend complete) | ✅ Code written | **NOT fully tested** |
+| M1: Foundation (FastAPI, SQLite, health, diagnostics) | ✅ | Server starts, `/api/health` 200 |
+| M2: Ollama + streaming chat + React UI | ✅ | Tokens stream to browser |
+| M3: RAG pipeline (ingest, hybrid retrieval, citations) | ✅ | 190 K8s docs ingested, cited in responses |
+| M4: LangGraph agent workflow | ✅ | Intent classified, RAG retrieval, cited responses |
+| M5: Kubernetes integration (read-only) | ✅ | kind cluster connected, namespaces/pods returned |
+| M6: Manifest generation + kubeconform validation | ✅ | `passed: true`, Deployment + Service generated |
+| M7: Approval workflow + deployment execution | ✅ | Full end-to-end: chat → approval_required → approve → kind resources created |
+
+**M7 verified end-to-end test result:**
+- Sent: `"Deploy a Python FastAPI app called my-api with image my-api:1.0.0 on port 8000 to the dev namespace"`
+- Pipeline: intent_classifier → context_resolver → rag_retriever → manifest_generator → manifest_validator → approval_manager
+- `approval_required` SSE event fired with `deployment_id`
+- `POST /api/v1/deployments/{id}/approve` with `decision: approve`
+- Response: `"status": "succeeded", "message": "Deployment executed successfully. 2 resource(s) applied to namespace 'dev'. Replicas: 0/1 ready."`
+- `kubectl get all -n dev` confirmed: Deployment, Service, ReplicaSet, Pod all created
+- Pod showed `ImagePullBackOff` (expected — `my-api:1.0.0` is a test image that doesn't exist)
 
 ---
 
-## 4. Current Development State — Exactly Where We Stopped
+## 4. Remaining Work
 
-The session ended while testing the **end-to-end deployment flow via chat**. The backend pipeline reaches `manifest_generator` → `manifest_validator` → `approval_manager`, but the **backend server needed a restart** to pick up the latest routing fix.
+### M8 — Troubleshooting (next milestone)
 
-### Last test result (before restart)
-```
-event: status   ← intent_classifier
-event: status   ← context_resolver
-event: status   ← rag_retriever
-[stopped here — not reaching manifest_generator]
-```
+The troubleshooter node diagnoses failing pods and suggests fixes.
 
-### Why it stopped
-The fix that makes `route_after_rag` always go to `manifest_generator` for deployment intents was committed (`a253ec9`) but the running server had not restarted yet. The fix IS in the code.
+**Files to create:**
+- `backend/app/agents/nodes/troubleshooter.py`
 
-### What to do first
-Restart the backend:
-```bash
-# In the uvicorn terminal — Ctrl+C, then:
-cd ~/projects/kube-assistant/backend
-source .venv/bin/activate
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
+**Behaviour:**
+1. Triggered when `intent == "troubleshooting"` OR when `deployment_verifier` detects failure
+2. Retrieve pod logs: `get_pod_logs(namespace, pod_name)`
+3. Retrieve events: `list_events(namespace, field_selector=f"involvedObject.name={pod_name}")`
+4. Run RAG retrieval for the error pattern (e.g. `"CrashLoopBackOff kubernetes troubleshooting"`)
+5. Build LLM prompt: logs + events + retrieved docs → structured diagnosis
+6. Output: likely causes ranked by confidence, recommended fix, optional corrective manifest
+7. If corrective manifest generated → route through manifest_validator → approval_manager
 
-Then test:
-```bash
-curl -s -X POST http://127.0.0.1:8000/api/v1/chat \
-  -H "Content-Type: application/json" \
-  -d '{"message": "Deploy a Python FastAPI app called my-api with image my-api:1.0.0 on port 8000 to the dev namespace"}' \
-  --no-buffer | grep "^event:"
-```
+**Add to graph.py:**
+- `troubleshooter` node
+- `route_after_troubleshooter` → response_generator
+- For `troubleshooting` intent: context_resolver → rag_retriever → troubleshooter → response_generator
+- For deployment failure: deployment_verifier → troubleshooter → response_generator
 
-Expected output:
-```
-event: status    (intent_classifier)
-event: status    (context_resolver)
-event: status    (rag_retriever)
-event: status    (manifest_generator)
-event: status    (manifest_validator)
-event: status    (approval_manager)
-event: approval_required
-event: status    (response_generator)
-event: token
-...
-event: done
-```
+### M9 — Polish and Documentation
+
+- **Frontend pages** (currently only chat works):
+  - `DocumentsPage.tsx` — list ingested docs, ingest new ones, delete
+  - `ClusterDashboard.tsx` — namespace/pod/deployment overview with status badges
+  - `DeploymentHistoryPage.tsx` — table of past deployments with status and manifests
+- **PowerShell scripts**: `scripts/start.ps1`, `scripts/stop.ps1`, `scripts/diagnostics.ps1`
+- **Documentation**: `README.md`, `docs/architecture.md`, `docs/setup.md`, `docs/security.md`
 
 ---
 
-## 5. M7 Components — What Was Written
+## 5. Known Issues
 
-All M7 backend code is committed and pushed. Frontend components are also committed.
-
-### Backend files created this session
-| File | Purpose | Status |
-|---|---|---|
-| `backend/app/security/approval.py` | Token generation, validation, single-use consumption | ✅ Written |
-| `backend/app/security/audit.py` | Append-only audit log writer | ✅ Written |
-| `backend/app/kubernetes/writer.py` | apply_manifests, scale, restart via Python client | ✅ Written |
-| `backend/app/agents/nodes/approval_manager.py` | Creates token, emits approval_required SSE | ✅ Written |
-| `backend/app/agents/nodes/kubernetes_executor.py` | Blocked without valid approval | ✅ Written |
-| `backend/app/agents/nodes/deployment_verifier.py` | Polls rollout, detects CrashLoopBackOff | ✅ Written |
-| `backend/app/api/routes/deployments.py` | POST approve, GET history, GET detail | ✅ Written |
-| `backend/app/schemas/deployment.py` | Approval/history Pydantic schemas | ✅ Written |
-
-### Frontend files created this session
-| File | Purpose | Status |
-|---|---|---|
-| `frontend/src/components/approval/ApprovalCard.tsx` | Approve/reject UI with manifest preview | ✅ Written |
-| `frontend/src/components/manifests/ManifestViewer.tsx` | YAML syntax highlight, copy, download | ✅ Written |
-| `frontend/src/services/deploymentService.ts` | submitApprovalDecision, getDeploymentHistory | ✅ Written |
-
-### M7 flow explanation
-1. User says "deploy X" via chat
-2. Graph runs: intent → context → rag → manifest_generator → manifest_validator → approval_manager
-3. `approval_manager` creates a `Deployment` DB record with status=pending, generates a secure token
-4. Chat endpoint emits `approval_required` SSE event with deployment_id and manifest contents
-5. Frontend renders `ApprovalCard` component inline in chat
-6. User clicks Approve → `POST /api/v1/deployments/{id}/approve` with `decision: "approve"`
-7. `process_approval_decision()` sets status=approved in DB
-8. **THE RESUME STEP IS NOT YET IMPLEMENTED** — after approval, the graph needs to resume execution. Currently it stops at approval_manager. See Outstanding Tasks below.
-
----
-
-## 6. Outstanding Tasks
-
-### Immediate — complete M7 testing (do first)
-
-**Step 1:** Restart the backend and confirm `approval_required` event fires:
-```bash
-# Ctrl+C uvicorn, then restart
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
-
-**Step 2:** Test the approval endpoint directly:
-```bash
-# Get the deployment_id from the approval_required event, then:
-curl -s -X POST http://127.0.0.1:8000/api/v1/deployments/{DEPLOYMENT_ID}/approve \
-  -H "Content-Type: application/json" \
-  -d '{"decision": "approve"}' | python3 -m json.tool
-```
-
-**Step 3:** Implement workflow resumption after approval.
-Currently `approval_manager` routes to `response_generator` and the workflow ends. After the user approves, the `kubernetes_executor` and `deployment_verifier` nodes need to run. This requires either:
-- A second chat message trigger that resumes the workflow with the approval status
-- Or a background task that runs the executor after approval
-
-**Recommended implementation:** When `POST /api/v1/deployments/{id}/approve` receives `decision=approve`, retrieve the saved manifest from the DB and run `kubernetes_executor` + `deployment_verifier` directly (not via graph), streaming results back via a new SSE endpoint or by polling the deployment status endpoint.
-
-### M8 — Troubleshooting (after M7 is complete)
-- Write `app/agents/nodes/troubleshooter.py`
-- Pod diagnosis: logs + events + RAG retrieval for error patterns (CrashLoopBackOff, ImagePullBackOff)
-
-### M9 — Polish
-- PowerShell scripts: `start.ps1`, `stop.ps1`, `diagnostics.ps1`  
-- Frontend pages: DocumentsPage, ClusterDashboard, DeploymentHistoryPage
-- Full documentation: README, architecture.md, setup.md, security.md
-
----
-
-## 7. Known Issues and Bugs
-
-| ID | Description | Location | Status |
+| ID | Description | Severity | Location |
 |---|---|---|---|
-| BUG-001 | Workflow resumption after approval not implemented — executor/verifier nodes never run from chat flow | approval_manager.py, chat.py | Must fix in next session |
-| BUG-002 | The `approval_manager` node needs `db_session` passed to it, but the graph runs nodes without db access. The chat endpoint re-runs it manually with db session — this is a workaround | chat.py | Workaround in place |
-| BUG-003 | Intent classifier sometimes returns empty response (LLM loading delay) — falls back to keyword matching which works but loses entity extraction | intent_classifier.py | Low severity, works |
-| BUG-004 | `push.bat` file may exist on Windows disk — delete it: `del "H:\study\kiro study\agentic-kubernetes\kube-assistant\push.bat"` | Root dir | Cosmetic |
-| BUG-005 | Frontend doesn't yet render `approval_required` card in the browser UI — needs testing at `http://localhost:3000` | MessageBubble.tsx | Untested |
+| BUG-001 | The `approval_manager` node needs `db_session` to create the Deployment DB record. It currently runs twice — once in the graph (without db, so deployment_id is None) and once manually in chat.py with db. This means the `deployment_id` in the approval_required SSE is from the second call. Works but is architecturally messy. | Low | `chat.py`, `approval_manager.py` |
+| BUG-002 | Frontend `ApprovalCard` component is written but not tested in browser. The `approval_required` SSE event fires, `useChat.ts` handles it, `MessageBubble.tsx` renders it — but the actual approve/reject button flow in the browser has not been verified end-to-end. | Medium | `frontend/src/components/approval/` |
+| BUG-003 | Intent classifier occasionally returns empty JSON (LLM loading delay). Falls back to keyword matching which works but loses entity extraction. Mitigation: regex extraction runs regardless, so `image` and `app_name` are usually found. | Low | `intent_classifier.py` |
+| BUG-004 | The LLM sometimes generates only a Service without a Deployment despite the prompt explicitly requesting both. The YAML extractor filters by valid Kubernetes docs — if the Deployment has a schema error it gets dropped. The prompt was improved but occasional failures still occur. If generation fails, retry by sending the message again. | Medium | `manifest_generator.py` |
+| BUG-005 | Deployment verification in the approval endpoint only checks status once immediately after apply. For slow-starting containers, `ready_replicas` will be 0/1 even though the deployment will eventually succeed. The `deployment_verifier` node exists for the full polling loop but isn't called from the approval endpoint. | Low | `deployments.py` |
 
 ---
 
-## 8. Environment
+## 6. Important Files
 
-### Starting services
+| File | Purpose |
+|---|---|
+| `backend/app/agents/graph.py` | LangGraph DAG — all routing logic, single source of truth for workflow |
+| `backend/app/agents/state.py` | WorkflowState TypedDict — data contract between all nodes |
+| `backend/app/main.py` | FastAPI app factory, router registration, Qdrant init at startup |
+| `backend/app/core/config.py` | Settings from .env, Ollama URL validation, `@lru_cache` |
+| `backend/app/llm/client.py` | Ollama HTTP client, WSL2 gateway discovery, inference semaphore |
+| `backend/app/rag/qdrant_client.py` | Qdrant operations — uses `query_points()` NOT deprecated `search()` |
+| `backend/app/rag/ingestion/pipeline.py` | Document ingestion orchestrator |
+| `backend/app/rag/retrieval/retriever.py` | Hybrid retrieval (semantic + BM25) with RRF |
+| `backend/app/kubernetes/reader.py` | All read-only Kubernetes operations |
+| `backend/app/kubernetes/writer.py` | Write operations (apply_manifests, scale, restart) |
+| `backend/app/kubernetes/validator.py` | kubeconform + structural manifest validation |
+| `backend/app/security/approval.py` | Token generation, validation, single-use consumption |
+| `backend/app/api/routes/deployments.py` | Approval endpoint — executes immediately on approve |
+| `backend/app/api/routes/chat.py` | Chat SSE endpoint, runs LangGraph graph |
+| `backend/app/agents/nodes/manifest_generator.py` | LLM-based YAML generation with retry |
+| `scripts/setup-kind.sh` | Creates kind cluster, RBAC, exports kubeconfig |
+| `.env` | Local config (not committed — must exist) |
+| `data/assistant-kubeconfig.yaml` | kind cluster kubeconfig (not committed) |
+
+---
+
+## 7. Environment
+
+### Starting services (every session)
+
 ```bash
 # Terminal 1 — Qdrant
 cd ~/projects/kube-assistant
 docker compose up qdrant -d
 
-# Terminal 2 — Backend (MUST restart to pick up latest fix)
+# Terminal 2 — Backend
 cd ~/projects/kube-assistant/backend
 source .venv/bin/activate
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
@@ -221,8 +179,9 @@ cd ~/projects/kube-assistant/frontend
 npm run dev
 ```
 
-### .env values (not committed)
-```
+### .env values (not committed — recreate if lost)
+
+```bash
 OLLAMA_BASE_URL=http://172.30.48.1:11434
 LLM_MODEL=qwen3:4b
 EMBED_MODEL=nomic-embed-text
@@ -233,81 +192,102 @@ KUBERNETES_CONTEXT=kind-kube-assistant
 PERMITTED_NAMESPACES=dev,staging
 LOG_FORMAT=console
 LOG_LEVEL=INFO
+APPROVAL_TOKEN_EXPIRY_MINUTES=30
+MAX_MANIFEST_RETRY=2
+RAG_TOP_K_FINAL=8
 ```
 
-If Ollama stops being reachable:
+If Ollama stops being reachable after a Windows reboot (IP may change):
 ```bash
 ip route | grep default | awk '{print $3}'
-# Update .env: OLLAMA_BASE_URL=http://<new-ip>:11434
+# Update: OLLAMA_BASE_URL=http://<new-ip>:11434
 ```
 
-### Python packages installed
-All confirmed installed in `.venv`:
-fastapi, uvicorn, pydantic, pydantic-settings, sqlalchemy[asyncio], aiosqlite, alembic, httpx, pyyaml, structlog, kubernetes, qdrant-client (1.20.0), fastembed (0.9.1), pymupdf, beautifulsoup4, lxml, langgraph (1.2.24), langchain-core (1.8.5)
-
 ### Infrastructure state
-- kind cluster: running, 3 nodes, Kubernetes v1.30.0
-- Qdrant: 190 Kubernetes docs ingested (v1.32)
+
+- kind cluster: 3 nodes (control-plane + 2 workers), Kubernetes v1.30.0, running
+- Qdrant: 190 Kubernetes docs ingested from kubernetes/website repo (v1.32)
 - kubeconform: v0.6.6 at `/usr/local/bin/kubeconform`
+- Python packages: all installed in `.venv` including langgraph 1.2.24, qdrant-client 1.20.0, fastembed 0.9.1
 
 ---
 
-## 9. Exact First Steps for Next Session
+## 8. Immediate Next Steps
 
-1. **Pull latest code:**
-   ```bash
-   cd ~/projects/kube-assistant && git pull origin main
-   ```
+### Step 1 — Start and verify (5 minutes)
 
-2. **Start services** (see Section 8 above)
+```bash
+cd ~/projects/kube-assistant && git pull origin main
+docker compose up qdrant -d
+cd backend && source .venv/bin/activate
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
 
-3. **Restart backend** (critical — the latest routing fix requires a fresh start):
-   ```bash
-   cd ~/projects/kube-assistant/backend
-   source .venv/bin/activate
-   uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-   ```
+Verify:
+```bash
+curl -s http://127.0.0.1:8000/api/health
+curl -s http://127.0.0.1:8000/api/v1/kubernetes/health | python3 -m json.tool
+```
 
-4. **Test the full deployment flow:**
-   ```bash
-   curl -s -X POST http://127.0.0.1:8000/api/v1/chat \
-     -H "Content-Type: application/json" \
-     -d '{"message": "Deploy a Python FastAPI app called my-api with image my-api:1.0.0 on port 8000 to the dev namespace"}' \
-     --no-buffer | grep "^event:"
-   ```
-   You should see `event: approval_required` in the output.
+### Step 2 — Verify M7 still works (5 minutes)
 
-5. **Grab the deployment_id** from the approval_required event data and approve it:
-   ```bash
-   curl -s -X POST http://127.0.0.1:8000/api/v1/deployments/{ID}/approve \
-     -H "Content-Type: application/json" \
-     -d '{"decision": "approve"}'
-   ```
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/v1/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message": "Deploy an app called test-app with image nginx:1.25 on port 80 to the dev namespace"}' \
+  --no-buffer | grep "^event:" | head -10
+```
 
-6. **Implement workflow resumption** — write the execution logic that runs after approval (see BUG-001 above). This is the most important remaining M7 task.
+Confirm `event: approval_required` appears. Grab the deployment_id and approve:
+
+```bash
+curl -s http://127.0.0.1:8000/api/v1/deployments/history | python3 -m json.tool | grep '"id"' | head -1
+# Use that ID:
+curl -s -X POST http://127.0.0.1:8000/api/v1/deployments/{ID}/approve \
+  -H "Content-Type: application/json" \
+  -d '{"decision": "approve"}' | python3 -m json.tool
+kubectl --context kind-kube-assistant get all -n dev
+# Clean up after:
+kubectl --context kind-kube-assistant delete deployment test-app -n dev 2>/dev/null; kubectl --context kind-kube-assistant delete service test-app -n dev 2>/dev/null
+```
+
+### Step 3 — Begin M8 (Troubleshooting)
+
+Create `backend/app/agents/nodes/troubleshooter.py`. The node should:
+
+1. Accept `WorkflowState` with `cluster_context`, `intent_entities` (pod name or deployment name)
+2. Call `get_pod_logs(namespace, pod_name)` and `list_events(namespace)`  
+3. Call `retrieve(query="kubernetes " + error_reason + " troubleshooting")` for RAG context
+4. Build LLM prompt: logs + events + docs → ask for root cause + recommended fix
+5. If fix requires a manifest change → set `generated_manifests` and return to `manifest_validator`
+6. Otherwise → return diagnosis to `response_generator`
+
+Wire it into `graph.py`:
+- For `troubleshooting` intent: `context_resolver → rag_retriever → troubleshooter → response_generator`
+- For deployment failure detected by `deployment_verifier`: `deployment_verifier → troubleshooter → response_generator`
 
 ---
 
-## 10. Instructions for the Next Kiro Agent
+## 9. Instructions for the Next Kiro Agent
 
-**Do not re-implement anything from M1–M6. All verified.**
+**Do not re-implement anything from M1–M7. All verified and working.**
 
-**M7 backend code is written and committed. The routing fix is in place. The backend just needs a restart.**
+**Start by verifying the environment runs** (Step 1 above), then confirm M7 still works (Step 2), then write the troubleshooter node (Step 3).
 
-The single most important task is **BUG-001: workflow resumption after approval**. Currently the flow stops at `approval_manager`. After the user approves via `POST /api/v1/deployments/{id}/approve`, nothing else happens. The kubernetes_executor and deployment_verifier never run.
+**Critical architectural constraints:**
+1. LLM cannot trigger Kubernetes mutations — only approval token unlocks execution
+2. All k8s operations use Python client (`app/kubernetes/reader.py`, `app/kubernetes/writer.py`), never shell
+3. `get_settings()` is `@lru_cache` — `.env` changes require server restart
+4. Qdrant uses `query_points()` not deprecated `search()` — do not change this
+5. The inference semaphore in `app/llm/client.py` limits to 1 concurrent LLM call — intentional for VRAM
+6. The `.env` file has the Ollama IP (`172.30.48.1`) which may change after Windows reboot
 
-Recommended fix: in `backend/app/api/routes/deployments.py`, after `process_approval_decision()` returns with decision=approve, immediately:
-1. Load the manifests from `deployment.manifest_json`
-2. Call `apply_manifests(manifests, namespace)` from `kubernetes/writer.py`
-3. Record the result in `deployment.execution_result_json`
-4. Call `get_deployment_status()` to verify rollout
-5. Return execution result in the approval response
+**The LangGraph graph is defined entirely in `backend/app/agents/graph.py`.** All routing decisions are Python functions in that file. When adding M8 nodes, add the node to `build_graph()` and add a routing function. Do not put routing logic inside node files.
 
-This avoids needing to resume the LangGraph workflow and is simpler to implement and test.
-
-**Architectural constraints to respect:**
-- LLM cannot trigger mutations — only the approval token unlocks execution
-- All k8s operations use Python client, never shell
-- `get_settings()` is `@lru_cache` — settings changes require server restart
-- Qdrant uses `query_points()` not deprecated `search()`
-- Inference semaphore limits to 1 concurrent LLM call
+**Git workflow:** PowerShell `git` commands in this environment are unreliable for output. Use WSL for all git operations:
+```bash
+cd ~/projects/kube-assistant
+git add .
+git commit -m "message"
+git push origin main
+```
