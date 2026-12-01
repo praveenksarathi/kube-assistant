@@ -74,8 +74,6 @@ spec:
             memory: 256Mi
         securityContext:
           allowPrivilegeEscalation: false
-          capabilities:
-            drop: [ALL]
 
 Pod-level securityContext ONLY allows: runAsNonRoot, runAsUser, fsGroup, seccompProfile
 Container-level securityContext ONLY allows: allowPrivilegeEscalation, readOnlyRootFilesystem, runAsNonRoot, capabilities
