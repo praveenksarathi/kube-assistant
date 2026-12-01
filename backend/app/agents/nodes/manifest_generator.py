@@ -59,8 +59,6 @@ spec:
         app: <app-name>
     spec:                          # spec.template.spec has NO strategy field
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000
         fsGroup: 2000
       containers:
       - name: <app-name>
@@ -76,8 +74,6 @@ spec:
             memory: 256Mi
         securityContext:
           allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true
-          runAsNonRoot: true
           capabilities:
             drop: [ALL]
 
