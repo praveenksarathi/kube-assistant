@@ -26,6 +26,7 @@ from app.agents.nodes.manifest_validator import manifest_validator_node
 from app.agents.nodes.approval_manager import approval_manager_node
 from app.agents.nodes.kubernetes_executor import kubernetes_executor_node
 from app.agents.nodes.deployment_verifier import deployment_verifier_node
+from app.agents.nodes.troubleshooter import troubleshooter_node
 
 # ---------------------------------------------------------------------------
 # Routing functions — pure Python, not LLM-controlled
@@ -41,8 +42,6 @@ def route_after_intent(state: WorkflowState) -> str:
     }:
         return "context_resolver"
     return "rag_retriever"
-
-
 def route_after_context(state: WorkflowState) -> str:
     intent = state.get("intent", "general_question")
     entities = state.get("intent_entities", {})
@@ -74,9 +73,13 @@ def route_after_rag(state: WorkflowState) -> str:
     intent = state.get("intent", "general_question")
     if intent in {"deployment_execution", "deployment_planning", "manifest_generation"}:
         if not state.get("clarifications_needed"):
-            # For deployment intents always go to manifest_generator
-            # The generator will use whatever entities are available
             return "manifest_generator"
+    if intent == "troubleshooting":
+        return "troubleshooter"
+    return "response_generator"
+
+
+def route_after_troubleshooter(state: WorkflowState) -> str:
     return "response_generator"
 
 
@@ -120,6 +123,9 @@ def route_after_executor(state: WorkflowState) -> str:
 
 
 def route_after_verifier(state: WorkflowState) -> str:
+    dep_status = state.get("deployment_status", {}) or {}
+    if not dep_status.get("rolled_out", True):
+        return "troubleshooter"
     return "response_generator"
 
 
@@ -139,6 +145,7 @@ def build_graph() -> StateGraph:
     graph.add_node("approval_manager", approval_manager_node)
     graph.add_node("kubernetes_executor", kubernetes_executor_node)
     graph.add_node("deployment_verifier", deployment_verifier_node)
+    graph.add_node("troubleshooter", troubleshooter_node)
     graph.add_node("response_generator", response_generator_node)
 
     graph.set_entry_point("intent_classifier")
@@ -157,7 +164,11 @@ def build_graph() -> StateGraph:
     )
     graph.add_conditional_edges(
         "rag_retriever", route_after_rag,
-        {"manifest_generator": "manifest_generator", "response_generator": "response_generator"},
+        {
+            "manifest_generator": "manifest_generator",
+            "troubleshooter": "troubleshooter",
+            "response_generator": "response_generator",
+        },
     )
     graph.add_conditional_edges(
         "manifest_generator", route_after_manifest_generator,
@@ -181,6 +192,10 @@ def build_graph() -> StateGraph:
     )
     graph.add_conditional_edges(
         "deployment_verifier", route_after_verifier,
+        {"troubleshooter": "troubleshooter", "response_generator": "response_generator"},
+    )
+    graph.add_conditional_edges(
+        "troubleshooter", route_after_troubleshooter,
         {"response_generator": "response_generator"},
     )
     graph.add_edge("response_generator", END)
