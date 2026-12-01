@@ -37,25 +37,52 @@ CRITICAL RULES:
 
 Always include: Deployment and Service.
 
-Security defaults:
-- Container securityContext ONLY: runAsNonRoot, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities.drop: [ALL]
-- Pod securityContext ONLY: runAsNonRoot: true, runAsUser: 1000, fsGroup: 2000
-- Set resources.requests and resources.limits on every container
+CORRECT Deployment structure (follow this exactly):
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: <app-name>
+  namespace: <namespace>
+spec:
+  replicas: 1
+  strategy:                        # strategy goes here, under spec — NOT under spec.template.spec
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: <app-name>
+  template:
+    metadata:
+      labels:
+        app: <app-name>
+    spec:                          # spec.template.spec has NO strategy field
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 2000
+      containers:
+      - name: <app-name>
+        image: <image>
+        ports:
+        - containerPort: <port>
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop: [ALL]
 
-Probes when health path is known (use httpGet format):
-  readinessProbe:
-    httpGet:
-      path: /health
-      port: 8000
-    initialDelaySeconds: 5
-    periodSeconds: 10
-
-Labels:
-  app: <app-name>
-  app.kubernetes.io/name: <app-name>
-  app.kubernetes.io/managed-by: kube-assistant
-
-Rolling update strategy: maxSurge: 1, maxUnavailable: 0
+Pod-level securityContext ONLY allows: runAsNonRoot, runAsUser, fsGroup, seccompProfile
+Container-level securityContext ONLY allows: allowPrivilegeEscalation, readOnlyRootFilesystem, runAsNonRoot, capabilities
 imagePullPolicy: IfNotPresent
 """
 
@@ -230,6 +257,16 @@ async def manifest_generator_node(state: WorkflowState) -> dict:
                 kind = doc.get("kind", "Unknown")
                 name = doc.get("metadata", {}).get("name", "unknown")
                 namespace = doc.get("metadata", {}).get("namespace", "")
+
+                # Fix common LLM mistake: strategy inside spec.template.spec
+                if kind == "Deployment":
+                    template_spec = doc.get("spec", {}).get("template", {}).get("spec", {})
+                    if "strategy" in template_spec:
+                        # Move it to the correct location: spec.strategy
+                        strategy = template_spec.pop("strategy")
+                        if "strategy" not in doc.get("spec", {}):
+                            doc["spec"]["strategy"] = strategy
+
                 manifest_yaml = yaml.dump(doc, default_flow_style=False)
 
                 manifests.append({
