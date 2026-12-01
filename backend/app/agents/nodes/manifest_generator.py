@@ -256,10 +256,27 @@ async def manifest_generator_node(state: WorkflowState) -> dict:
                 if kind == "Deployment":
                     template_spec = doc.get("spec", {}).get("template", {}).get("spec", {})
                     if "strategy" in template_spec:
-                        # Move it to the correct location: spec.strategy
                         strategy = template_spec.pop("strategy")
                         if "strategy" not in doc.get("spec", {}):
                             doc["spec"]["strategy"] = strategy
+
+                    # Remove overly restrictive security defaults that break standard images.
+                    # runAsNonRoot and runAsUser at pod level prevent nginx/many images from starting.
+                    # readOnlyRootFilesystem at container level prevents writes nginx needs.
+                    pod_sec = doc.get("spec", {}).get("template", {}).get("spec", {}).get("securityContext", {})
+                    for key in ("runAsNonRoot", "runAsUser"):
+                        pod_sec.pop(key, None)
+
+                    for container in template_spec.get("containers", []):
+                        sec = container.get("securityContext", {})
+                        sec.pop("readOnlyRootFilesystem", None)
+                        sec.pop("runAsNonRoot", None)
+                        # Remove capabilities.drop ALL — breaks images needing CHOWN/SETUID
+                        caps = sec.get("capabilities", {})
+                        if caps.get("drop") in (["ALL"], ["all"]):
+                            sec.pop("capabilities", None)
+                        if not sec:
+                            container.pop("securityContext", None)
 
                 manifest_yaml = yaml.dump(doc, default_flow_style=False)
 
